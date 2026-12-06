@@ -11,7 +11,7 @@ crate-type = ["lib", "cdylib", "staticlib"]
 [features]
 default = []
 uniffi = ["dep:uniffi"]
-wasm = ["dep:wasm-bindgen", "dep:getrandom"]
+wasm = ["dep:wasm-bindgen", "dep:getrandom", "dep:js-sys"]
 
 [dependencies]
 mls-rs = { version = "0.58", default-features = false, features = ["std", "rfc_compliant", "tree_index", "fast_serialize", "prior_epoch"] }
@@ -20,6 +20,7 @@ mls-rs-core = "0.27"
 mls-rs-codec = "0.7"
 uniffi = { version = "0.29", optional = true, features = ["cli"] }
 wasm-bindgen = { version = "0.2", optional = true }
+js-sys = { version = "0.3", optional = true }
 getrandom = { version = "0.2", optional = true, features = ["js"] }
 
 [[bin]]

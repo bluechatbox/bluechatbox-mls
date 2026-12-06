@@ -150,6 +150,31 @@ impl Core {
         })
     }
 
+    /// Adds and removes several members in one commit (turning e2e on adds the agent and all the
+    /// owner's other devices at once; a device change can do both). One welcome serves every new
+    /// member.
+    pub fn change_members(&mut self, group_id: &[u8], add: &[Vec<u8>], remove: &[Vec<u8>]) -> Result<CommitOut, String> {
+        let group = self.group(group_id)?;
+        let mut indexes = Vec::new();
+        for identity in remove {
+            let index = group.roster().members_iter()
+                .find(|m| m.signing_identity.credential.as_basic().map(|b| b.identifier.as_slice()) == Some(identity.as_slice()))
+                .map(|m| m.index)
+                .ok_or("not a member")?;
+            indexes.push(index);
+        }
+        let mut builder = group.commit_builder();
+        for kp in add {
+            builder = builder.add_member(MlsMessage::mls_decode(&mut &**kp).map_err(err)?).map_err(err)?;
+        }
+        for index in indexes { builder = builder.remove_member(index).map_err(err)?; }
+        let out = builder.build().map_err(err)?;
+        Ok(CommitOut {
+            commit: out.commit_message.mls_encode_to_vec().map_err(err)?,
+            welcome: match out.welcome_messages.first() { Some(w) => Some(w.mls_encode_to_vec().map_err(err)?), None => None },
+        })
+    }
+
     /// Removes the member whose credential is `identity`.
     pub fn remove_member(&mut self, group_id: &[u8], identity: &[u8]) -> Result<CommitOut, String> {
         let group = self.group(group_id)?;
@@ -252,6 +277,9 @@ mod ffi {
         pub fn process(&self, group_id: Vec<u8>, message: Vec<u8>) -> Result<Received, MlsError> {
             let r = self.0.lock().unwrap().process(&group_id, &message).map_err(e)?; Ok(Received { kind: r.kind, plaintext: r.plaintext, epoch: r.epoch })
         }
+        pub fn change_members(&self, group_id: Vec<u8>, add: Vec<Vec<u8>>, remove: Vec<Vec<u8>>) -> Result<Commit, MlsError> {
+            let c = self.0.lock().unwrap().change_members(&group_id, &add, &remove).map_err(e)?; Ok(Commit { commit: c.commit, welcome: c.welcome })
+        }
         pub fn epoch(&self, group_id: Vec<u8>) -> Result<u64, MlsError> { self.0.lock().unwrap().epoch(&group_id).map_err(e) }
         pub fn members(&self, group_id: Vec<u8>) -> Result<Vec<Vec<u8>>, MlsError> { self.0.lock().unwrap().members(&group_id).map_err(e) }
     }
@@ -306,6 +334,17 @@ mod wasm {
             let r = self.0.process(group_id, message).map_err(e)?; Ok(WasmReceived { kind: r.kind, plaintext: r.plaintext, epoch: r.epoch })
         }
         pub fn epoch(&mut self, group_id: &[u8]) -> Result<u64, JsError> { self.0.epoch(group_id).map_err(e) }
+        /// add: key packages; remove: identities (as from members()). Arrays of Uint8Array.
+        #[wasm_bindgen(js_name = changeMembers)]
+        pub fn change_members(&mut self, group_id: &[u8], add: Vec<js_sys::Uint8Array>, remove: Vec<js_sys::Uint8Array>) -> Result<WasmCommit, JsError> {
+            let add: Vec<Vec<u8>> = add.iter().map(|a| a.to_vec()).collect();
+            let remove: Vec<Vec<u8>> = remove.iter().map(|a| a.to_vec()).collect();
+            let c = self.0.change_members(group_id, &add, &remove).map_err(e)?; Ok(WasmCommit { commit: c.commit, welcome: c.welcome })
+        }
+        /// The group's members' identities ("user_id/device_id"), as UTF-8 strings.
+        pub fn members(&mut self, group_id: &[u8]) -> Result<Vec<String>, JsError> {
+            Ok(self.0.members(group_id).map_err(e)?.into_iter().map(|m| String::from_utf8_lossy(&m).into_owned()).collect())
+        }
     }
 }
 
