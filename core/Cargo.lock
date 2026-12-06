@@ -137,6 +137,8 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.2.17",
  "mls-rs",
+ "mls-rs-codec",
+ "mls-rs-core",
  "mls-rs-crypto-rustcrypto",
  "uniffi",
  "wasm-bindgen",
