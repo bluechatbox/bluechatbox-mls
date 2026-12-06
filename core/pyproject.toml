@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.5,<2"]
+build-backend = "maturin"
+
+[project]
+name = "bluechatbox-mls"
+version = "0.1.0"
+description = "BlueChatBox end-to-end encryption core (MLS, RFC 9420) for the Hermes plugin"
+license = { text = "Apache-2.0 OR MIT" }
+requires-python = ">=3.9"
+
+[tool.maturin]
+bindings = "uniffi"
+features = ["uniffi"]
+module-name = "bcb_mls"

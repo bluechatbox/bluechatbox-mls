@@ -1,0 +1,35 @@
+[package]
+name = "bcb-mls"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+description = "BlueChatBox end-to-end encryption core: MLS (RFC 9420) via mls-rs, one API for Swift, Kotlin, Python (UniFFI) and JavaScript (wasm-bindgen)."
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[features]
+default = []
+uniffi = ["dep:uniffi"]
+wasm = ["dep:wasm-bindgen", "dep:getrandom"]
+
+[dependencies]
+mls-rs = { version = "0.58", default-features = false, features = ["std", "rfc_compliant", "tree_index", "fast_serialize", "prior_epoch"] }
+mls-rs-crypto-rustcrypto = { version = "*" }
+uniffi = { version = "0.29", optional = true, features = ["cli"] }
+wasm-bindgen = { version = "0.2", optional = true }
+getrandom = { version = "0.2", optional = true, features = ["js"] }
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["uniffi"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-mutable-globals", "--enable-reference-types", "--enable-multivalue"]
