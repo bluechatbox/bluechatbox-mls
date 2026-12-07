@@ -1,0 +1,99 @@
+// A scripted agent for testing the iPhone/Mac e2e client (and any owner client) against the live
+// server: the "Side Test" agent of the calltest_a test account. Credentials come from files on the
+// Mac's Desktop (made in earlier test sessions); nothing secret is kept here.
+//
+//   node apple/test-agent.mjs token        prints a fresh refresh token for calltest_a (for the simulator)
+//   node apple/test-agent.mjs agent <chat>  registers the agent as an e2e device, then answers every
+//                                           encrypted message from the owner with an encrypted echo
+//   node apple/test-agent.mjs off <chat>    turns e2e off again (as the owner) and forgets the agent device
+import fs from "node:fs"; import os from "node:os"; import crypto from "node:crypto"; import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const { Device } = require("../spike/out/node/bcb_mls.js");
+const HOME = os.homedir();
+const env = Object.fromEntries(fs.readFileSync(`${HOME}/Desktop/bcb-web/.env`, "utf8").split("\n").filter((l) => l.includes("=")).map((l) => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1).trim().replace(/^"|"$/g, "")]; }));
+const SB = env.VITE_SUPABASE_URL, KEY = env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const creds = JSON.parse(fs.readFileSync(`${HOME}/Desktop/.bcb-calltest.json`, "utf8"));
+const AF = `${HOME}/Desktop/.bcb-sidetest-agent.json`;
+const STATE = `${HOME}/Desktop/.bcb-sidetest-e2e.json`;
+
+async function owner() {
+  const r = await fetch(`${SB}/auth/v1/token?grant_type=password`, { method: "POST", headers: { apikey: KEY, "content-type": "application/json" }, body: JSON.stringify({ email: creds.a.email, password: creds.a.password }) });
+  return r.json();
+}
+async function agent() {
+  const a = JSON.parse(fs.readFileSync(AF, "utf8"));
+  const r = await fetch(`${SB}/auth/v1/token?grant_type=refresh_token`, { method: "POST", headers: { apikey: KEY, "content-type": "application/json" }, body: JSON.stringify({ refresh_token: a.refresh_token }) });
+  const s = await r.json(); if (!s.access_token) throw new Error("refresh: " + JSON.stringify(s));
+  a.refresh_token = s.refresh_token; a.access_token = s.access_token; a.user_id = s.user.id; fs.writeFileSync(AF, JSON.stringify(a));
+  return a;
+}
+const H = (t) => ({ apikey: KEY, authorization: `Bearer ${t}`, "content-type": "application/json" });
+async function rpc(t, fn, args = {}) {
+  const r = await fetch(`${SB}/rest/v1/rpc/${fn}`, { method: "POST", headers: H(t), body: JSON.stringify(args) });
+  const x = await r.text(); let j; try { j = JSON.parse(x); } catch { j = x; }
+  if (!r.ok) throw new Error(`${fn}: ${r.status} ${typeof j === "object" ? j.message : j}`);
+  return j;
+}
+const b64 = (u) => Buffer.from(u).toString("base64"), unb64 = (s) => new Uint8Array(Buffer.from(s, "base64"));
+const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+
+const [cmd, chat] = process.argv.slice(2);
+if (cmd === "token") {
+  console.log((await owner()).refresh_token);
+} else if (cmd === "off") {
+  const o = await owner();
+  log("off:", await rpc(o.access_token, "set_agent_e2e", { _chat: chat, _on: false }));
+  if (fs.existsSync(STATE)) {
+    const a = await agent();
+    const st = JSON.parse(fs.readFileSync(STATE, "utf8"));
+    await rpc(a.access_token, "mls_forget_device", { _device: st.device }).catch((e) => log(e.message));
+    fs.rmSync(STATE);
+  }
+} else if (cmd === "agent") {
+  let a = await agent();
+  let st = fs.existsSync(STATE) ? JSON.parse(fs.readFileSync(STATE, "utf8")) : { device: crypto.randomUUID(), snapshot: null };
+  let d = st.snapshot ? Device.restore(unb64(st.snapshot)) : new Device(new TextEncoder().encode(`${a.user_id}/${st.device}`));
+  const save = () => { st.snapshot = b64(d.export()); fs.writeFileSync(STATE, JSON.stringify(st)); };
+  const pkgs = Array.from({ length: 5 }, () => b64(d.keyPackage()));
+  log("published", await rpc(a.access_token, "mls_publish_key_packages", { _device: st.device, _platform: "other", _label: "test-agent.mjs", _packages: pkgs, _last_resort: b64(d.keyPackage()) }));
+  save();
+  const g = new TextEncoder().encode(chat);
+  const seen = new Set();
+  const until = Date.now() + 10 * 60_000;
+  while (Date.now() < until) {
+    if (Date.now() % 600_000 < 3000) a = await agent();
+    if (!d.hasGroup(g)) {
+      for (const w of await rpc(a.access_token, "mls_my_welcomes", { _device: st.device })) {
+        if (w.group_chat_id !== chat) continue;
+        try { d.join(unb64(w.welcome)); log("joined at epoch", w.epoch + 1); } catch (e) { log("stale welcome", e.message ?? e); }
+        await rpc(a.access_token, "mls_ack_welcome", { _id: w.id });
+        save();
+      }
+    }
+    if (d.hasGroup(g)) {
+      for (const c of await rpc(a.access_token, "mls_commits_since", { _chat: chat, _from_epoch: Number(d.epoch(g)) })) {
+        if (c.epoch === Number(d.epoch(g))) { d.process(g, unb64(c.commit)); log("commit -> epoch", Number(d.epoch(g))); save(); }
+      }
+      const r = await fetch(`${SB}/rest/v1/messages?select=id,user_id,seq,content,payload&chat_id=eq.${chat}&type=eq.post&order=seq.desc&limit=10`, { headers: H(a.access_token) });
+      const rows = (await r.json()).reverse();
+      for (const m of rows) {
+        if (seen.has(m.id) || m.user_id === a.user_id || !m.payload?.e2e) { seen.add(m.id); continue; }
+        seen.add(m.id);
+        let text;
+        try {
+          const got = d.process(g, unb64(m.payload.e2e.msg)); save();
+          text = JSON.parse(new TextDecoder().decode(got.plaintext)).text;
+        } catch (e) { log("can't read", m.id, e.message ?? e); continue; }
+        log("owner said:", JSON.stringify(text), "| server stored:", JSON.stringify(m.content));
+        const epoch = Number(d.epoch(g));
+        const msg = d.encrypt(g, new TextEncoder().encode(JSON.stringify({ chat_id: chat, text: `echo: ${text}`, reply_to: m.id }))); save();
+        const ins = await fetch(`${SB}/rest/v1/messages`, { method: "POST", headers: { ...H(a.access_token), prefer: "return=representation" },
+          body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "post", content: "🔒 Encrypted message", payload: { e2e: { v: 2, epoch, msg: b64(msg) } } }) });
+        log("answered", ins.status, ins.ok ? "" : await ins.text());
+      }
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+} else {
+  console.log("usage: token | agent <chat> | off <chat>");
+}
