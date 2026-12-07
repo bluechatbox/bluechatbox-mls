@@ -104,10 +104,26 @@ if (cmd === "token") {
           if (!up.ok) { log("upload failed", await up.text()); continue; }
           back.push({ ...x, id: begun.file_id, key: key.toString("base64"), nonce: nonce.toString("base64"), sha256: crypto.createHash("sha256").update(out).digest("base64"), name: `echo-${x.name ?? "file"}` });
         }
+        // "buttons" / "task" in the owner's text: the echo carries quick-reply buttons / a task card
+        // (finished by an encrypted edit 3 s later), inside the encrypted body.
+        const buttons = /buttons/i.test(text) ? [{ label: "Yes", reply: "yes" }, { label: "No", reply: "no" }] : null;
+        const task = /task/i.test(text) ? { id: "t-" + Date.now(), title: "Test task", status: "running", step: "Working on it", started_at: new Date().toISOString() } : null;
         const epoch = Number(d.epoch(g));
-        const msg = d.encrypt(g, new TextEncoder().encode(JSON.stringify({ chat_id: chat, text: `echo: ${text}`, reply_to: m.id, ...(back.length ? { attachments: back } : {}) }))); save();
+        const msg = d.encrypt(g, new TextEncoder().encode(JSON.stringify({ chat_id: chat, text: `echo: ${text}`, reply_to: m.id,
+          ...(back.length ? { attachments: back } : {}), ...(buttons ? { buttons } : {}), ...(task ? { task } : {}) }))); save();
         const ins = await fetch(`${SB}/rest/v1/messages`, { method: "POST", headers: { ...H(a.access_token), prefer: "return=representation" },
-          body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "post", content: "🔒 Encrypted message", payload: { e2e: { v: 2, epoch, msg: b64(msg) }, ...(back.length ? { e2e_files: back.map((x) => x.id) } : {}) } }) });
+          body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "post", content: "🔒 Encrypted message", payload: { e2e: { v: 2, epoch, msg: b64(msg) },
+            ...(back.length ? { e2e_files: back.map((x) => x.id) } : {}), ...(buttons ? { buttons_meta: { count: buttons.length } } : {}) } }) });
+        if (task && ins.ok) {
+          const row = (await ins.clone().json())[0];
+          setTimeout(async () => {
+            const e2 = Number(d.epoch(g));
+            const em = d.encrypt(g, new TextEncoder().encode(JSON.stringify({ chat_id: chat, text: "Task finished", task: { ...task, status: "done", step: null } }))); save();
+            const ed = await fetch(`${SB}/rest/v1/messages`, { method: "POST", headers: H(a.access_token),
+              body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "edit", target_message_id: row.id, content: "🔒 Encrypted message", payload: { e2e: { v: 2, epoch: e2, msg: b64(em) } } }) });
+            log("task edit", ed.status, ed.ok ? "" : await ed.text());
+          }, 3000);
+        }
         log("answered", ins.status, ins.ok ? "" : await ins.text());
       }
     }
