@@ -114,6 +114,23 @@ if (cmd === "token") {
         const ins = await fetch(`${SB}/rest/v1/messages`, { method: "POST", headers: { ...H(a.access_token), prefer: "return=representation" },
           body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "post", content: "🔒 Encrypted message", payload: { e2e: { v: 2, epoch, msg: b64(msg) },
             ...(back.length ? { e2e_files: back.map((x) => x.id) } : {}), ...(buttons ? { buttons_meta: { count: buttons.length } } : {}) } }) });
+        // "title": an untitled side chat gets an encrypted title, and a scheduled job is reported encrypted.
+        if (/title/i.test(text)) {
+          const list = await rpc(a.access_token, "agent_list_chats", {});
+          const side = (list.chats ?? []).find((c) => !c.is_main && !c.title && !c.title_e2e);
+          const blob = (fields) => { const ep = Number(d.epoch(g)); const mm = d.encrypt(g, new TextEncoder().encode(JSON.stringify({ ...fields, chat_id: chat }))); save(); return { v: 2, epoch: ep, msg: b64(mm) }; };
+          if (side) {
+            const r1 = await fetch(`${SB}/rest/v1/rpc/agent_set_chat_title`, { method: "POST", headers: H(a.access_token), body: JSON.stringify({ _chat_id: side.chat_id, _title: "", _title_e2e: blob({ title: "Secret plans" }) }) });
+            log("encrypted title", r1.status, r1.ok ? "" : await r1.text());
+            const r0 = await fetch(`${SB}/rest/v1/rpc/agent_set_chat_title`, { method: "POST", headers: H(a.access_token), body: JSON.stringify({ _chat_id: side.chat_id, _title: "Plain title" }) });
+            log("plain title refused:", !r0.ok, r0.ok ? "" : (await r0.json()).message);
+          } else log("no untitled side chat");
+          const r2 = await fetch(`${SB}/rest/v1/rpc/agent_report_jobs`, { method: "POST", headers: H(a.access_token), body: JSON.stringify({ _jobs: [
+            { job_id: "j1", title: "", paused: false, e2e: blob({ job_id: "j1", title: "Morning brief", schedule: "Every day at 8:00" }) }] }) });
+          log("encrypted job", r2.status, r2.ok ? "" : await r2.text());
+          const r3 = await fetch(`${SB}/rest/v1/rpc/agent_report_jobs`, { method: "POST", headers: H(a.access_token), body: JSON.stringify({ _jobs: [{ job_id: "j2", title: "Plain job" }] }) });
+          log("plain job refused:", !r3.ok);
+        }
         if (task && ins.ok) {
           const row = (await ins.clone().json())[0];
           setTimeout(async () => {
