@@ -76,6 +76,8 @@ if (cmd === "session") {
   const seen = new Set();
   const until = Date.now() + 10 * 60_000;
   while (Date.now() < until) {
+   // A server hiccup (seen 7 Dec: a statement timeout) skips one round instead of ending the agent.
+   try {
     if (Date.now() % 600_000 < 3000) a = await agent();
     // Turned off and on again: the server started a new group (0154). Forget the old copy.
     const gen = (await rpc(a.access_token, "agent_e2e_state", { _chat: chat })).generation ?? 0;
@@ -260,6 +262,7 @@ if (cmd === "session") {
         log("answered", ins.status, ins.ok ? "" : await ins.text());
       }
     }
+   } catch (e) { log("round failed, trying again:", e.message ?? e); }
     await new Promise((r) => setTimeout(r, 2000));
   }
 } else {
