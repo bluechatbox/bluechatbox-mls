@@ -79,16 +79,35 @@ if (cmd === "token") {
       for (const m of rows) {
         if (seen.has(m.id) || m.user_id === a.user_id || !m.payload?.e2e) { seen.add(m.id); continue; }
         seen.add(m.id);
-        let text;
+        let text, atts = [];
         try {
           const got = d.process(g, unb64(m.payload.e2e.msg)); save();
-          text = JSON.parse(new TextDecoder().decode(got.plaintext)).text;
+          const body = JSON.parse(new TextDecoder().decode(got.plaintext));
+          text = body.text; atts = (body.attachments ?? []).filter((x) => (m.payload.e2e_files ?? []).includes(x.id));
         } catch (e) { log("can't read", m.id, e.message ?? e); continue; }
-        log("owner said:", JSON.stringify(text), "| server stored:", JSON.stringify(m.content));
+        log("owner said:", JSON.stringify(text), "| files:", atts.length, "| server stored:", JSON.stringify(m.content));
+        // Files: download, check, decrypt; send each back re-encrypted with a new key.
+        const back = [];
+        for (const x of atts) {
+          const s = await (await fetch(`${SB}/storage/v1/object/sign/e2e-files/${chat}/${x.id}`, { method: "POST", headers: H(a.access_token), body: JSON.stringify({ expiresIn: 600 }) })).json();
+          const enc = Buffer.from(await (await fetch(`${SB}/storage/v1${s.signedURL}`)).arrayBuffer());
+          if (crypto.createHash("sha256").update(enc).digest("base64") !== x.sha256) { log("file checksum wrong", x.id); continue; }
+          const dc = crypto.createDecipheriv("aes-256-gcm", Buffer.from(x.key, "base64"), Buffer.from(x.nonce, "base64"));
+          dc.setAuthTag(enc.subarray(-16));
+          const plain = Buffer.concat([dc.update(enc.subarray(0, -16)), dc.final()]);
+          log("got file", x.kind, x.name, plain.length, "bytes", x.width ?? "", x.height ?? "");
+          const key = crypto.randomBytes(32), nonce = crypto.randomBytes(12);
+          const c = crypto.createCipheriv("aes-256-gcm", key, nonce);
+          const out = Buffer.concat([c.update(plain), c.final(), c.getAuthTag()]);
+          const begun = await rpc(a.access_token, "e2e_file_begin", { _chat: chat, _size: out.length });
+          const up = await fetch(`${SB}/storage/v1/object/e2e-files/${begun.path}`, { method: "POST", headers: { apikey: KEY, authorization: `Bearer ${a.access_token}`, "content-type": "application/octet-stream" }, body: out });
+          if (!up.ok) { log("upload failed", await up.text()); continue; }
+          back.push({ ...x, id: begun.file_id, key: key.toString("base64"), nonce: nonce.toString("base64"), sha256: crypto.createHash("sha256").update(out).digest("base64"), name: `echo-${x.name ?? "file"}` });
+        }
         const epoch = Number(d.epoch(g));
-        const msg = d.encrypt(g, new TextEncoder().encode(JSON.stringify({ chat_id: chat, text: `echo: ${text}`, reply_to: m.id }))); save();
+        const msg = d.encrypt(g, new TextEncoder().encode(JSON.stringify({ chat_id: chat, text: `echo: ${text}`, reply_to: m.id, ...(back.length ? { attachments: back } : {}) }))); save();
         const ins = await fetch(`${SB}/rest/v1/messages`, { method: "POST", headers: { ...H(a.access_token), prefer: "return=representation" },
-          body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "post", content: "🔒 Encrypted message", payload: { e2e: { v: 2, epoch, msg: b64(msg) } } }) });
+          body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "post", content: "🔒 Encrypted message", payload: { e2e: { v: 2, epoch, msg: b64(msg) }, ...(back.length ? { e2e_files: back.map((x) => x.id) } : {}) } }) });
         log("answered", ins.status, ins.ok ? "" : await ins.text());
       }
     }
