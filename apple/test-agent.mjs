@@ -143,17 +143,41 @@ if (cmd === "session") {
       for (const m of rows) {
         if (seen.has(m.id) || m.user_id === a.user_id || !m.payload?.e2e) { seen.add(m.id); continue; }
         seen.add(m.id);
-        let text, atts = [], cards = {};
+        let text, atts = [], cards = {}, poll = null;
         try {
           const got = d.process(g, unb64(m.payload.e2e.msg)); save();
           const body = JSON.parse(new TextDecoder().decode(got.plaintext));
           text = body.text; atts = (body.attachments ?? []).filter((x) => (m.payload.e2e_files ?? []).includes(x.id));
           // A location or contact card inside: echoed back inside the answer too.
           for (const k of ["location", "contact", "meeting_point"]) if (body[k] != null) cards[k] = body[k];
+          if (body.poll && m.payload.poll_e2e) poll = body.poll;
           // An encrypted edit from the owner: answered as "echo: edited: …", quoting the edited post.
           if (m.type === "edit") { text = `edited: ${text}`; m.id = m.target_message_id; atts = []; }
         } catch (e) { log("can't read", m.id, e.message ?? e); continue; }
         log("owner said:", JSON.stringify(text), "| files:", atts.length, "| server stored:", JSON.stringify(m.content));
+        // A view-once photo (0155): a direct read is refused; open it once, then a second open is refused.
+        if (m.payload.e2e_view_once) {
+          for (const x of atts) {
+            const direct = await fetch(`${SB}/storage/v1/object/sign/e2e-files/${chat}/${x.id}`, { method: "POST", headers: H(a.access_token), body: JSON.stringify({ expiresIn: 60 }) });
+            log("view-once: direct read refused:", !direct.ok);
+            const path = await rpc(a.access_token, "open_view_once_e2e", { _message_id: m.id });
+            const s2 = await (await fetch(`${SB}/storage/v1/object/sign/e2e-files/${path}`, { method: "POST", headers: H(a.access_token), body: JSON.stringify({ expiresIn: 60 }) })).json();
+            const enc = Buffer.from(await (await fetch(`${SB}/storage/v1${s2.signedURL}`)).arrayBuffer());
+            const dc = crypto.createDecipheriv("aes-256-gcm", Buffer.from(x.key, "base64"), Buffer.from(x.nonce, "base64"));
+            dc.setAuthTag(enc.subarray(-16));
+            const plain = Buffer.concat([dc.update(enc.subarray(0, -16)), dc.final()]);
+            const again = await rpc(a.access_token, "open_view_once_e2e", { _message_id: m.id }).then(() => "opened twice!", (e) => e.message);
+            log("view-once: opened", plain.length, "bytes; second open:", again);
+            text = `viewed once (${plain.length} bytes)`;
+          }
+          atts = [];
+        }
+        // An encrypted poll (0155): read it, vote for the first option.
+        if (poll) {
+          const voted = await rpc(a.access_token, "vote_poll", { _message_id: m.id, _option_ids: [1] }).then(() => "ok", (e) => e.message);
+          log("poll:", JSON.stringify(poll.question), poll.options.map((o) => o.text).join(" / "), "| voted 1:", voted);
+          text = `voted for "${poll.options[0]?.text}" in "${poll.question}"`;
+        }
         // Files: download, check, decrypt; send each back re-encrypted with a new key.
         const back = [];
         for (const x of atts) {
@@ -182,6 +206,30 @@ if (cmd === "session") {
         const ins = await fetch(`${SB}/rest/v1/messages`, { method: "POST", headers: { ...H(a.access_token), prefer: "return=representation" },
           body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "post", content: "🔒 Encrypted message", payload: { e2e: { v: 2, epoch, msg: b64(msg) },
             ...(back.length ? { e2e_files: back.map((x) => x.id) } : {}), ...(buttons ? { buttons_meta: { count: buttons.length } } : {}) } }) });
+        // "agentpoll": the agent sends its own encrypted poll; "agentviewonce": its own view-once photo.
+        if (/agentpoll/i.test(text)) {
+          const ep = Number(d.epoch(g));
+          const pm = d.encrypt(g, new TextEncoder().encode(JSON.stringify({ chat_id: chat, text: "📊 Lunch?\n• Pizza\n• Sushi", reply_to: null,
+            poll: { question: "Lunch?", options: [{ id: 1, text: "Pizza" }, { id: 2, text: "Sushi" }], multiple: false } }))); save();
+          const pr = await fetch(`${SB}/rest/v1/messages`, { method: "POST", headers: H(a.access_token), body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "post",
+            content: "🔒 Encrypted message", payload: { e2e: { v: 2, epoch: ep, msg: b64(pm) }, poll_e2e: { options: 2, multiple: false } } }) });
+          log("sent encrypted poll", pr.status, pr.ok ? "" : await pr.text());
+        }
+        if (/agentviewonce/i.test(text)) {
+          const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+          const key = crypto.randomBytes(32), nonce = crypto.randomBytes(12);
+          const c = crypto.createCipheriv("aes-256-gcm", key, nonce);
+          const out = Buffer.concat([c.update(png), c.final(), c.getAuthTag()]);
+          const begun = await rpc(a.access_token, "e2e_file_begin", { _chat: chat, _size: out.length });
+          await fetch(`${SB}/storage/v1/object/e2e-files/${begun.path}`, { method: "POST", headers: { apikey: KEY, authorization: `Bearer ${a.access_token}`, "content-type": "application/octet-stream" }, body: out });
+          const att = { id: begun.file_id, kind: "image", name: "photo.png", mime: "image/png", size: png.length, width: 1, height: 1, view_once: true,
+            key: key.toString("base64"), nonce: nonce.toString("base64"), sha256: crypto.createHash("sha256").update(out).digest("base64") };
+          const ep = Number(d.epoch(g));
+          const vm = d.encrypt(g, new TextEncoder().encode(JSON.stringify({ chat_id: chat, text: "", reply_to: null, attachments: [att] }))); save();
+          const vr = await fetch(`${SB}/rest/v1/messages`, { method: "POST", headers: H(a.access_token), body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "post",
+            content: "🔒 Encrypted message", payload: { e2e: { v: 2, epoch: ep, msg: b64(vm) }, e2e_files: [begun.file_id], e2e_view_once: true } }) });
+          log("sent view-once photo", vr.status, vr.ok ? "" : await vr.text());
+        }
         // "title": an untitled side chat gets an encrypted title, and a scheduled job is reported encrypted.
         if (/title/i.test(text)) {
           const list = await rpc(a.access_token, "agent_list_chats", {});
