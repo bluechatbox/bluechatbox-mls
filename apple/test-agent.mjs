@@ -38,7 +38,10 @@ const b64 = (u) => Buffer.from(u).toString("base64"), unb64 = (s) => new Uint8Ar
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
 const [cmd, chat] = process.argv.slice(2);
-if (cmd === "token") {
+if (cmd === "session") {
+  // session: a whole calltest_a session as JSON (for a browser's localStorage in a web test).
+  console.log(JSON.stringify(await owner()));
+} else if (cmd === "token") {
   console.log((await owner()).refresh_token);
 } else if (cmd === "off") {
   const o = await owner();
