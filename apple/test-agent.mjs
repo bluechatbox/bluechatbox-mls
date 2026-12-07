@@ -143,11 +143,13 @@ if (cmd === "session") {
       for (const m of rows) {
         if (seen.has(m.id) || m.user_id === a.user_id || !m.payload?.e2e) { seen.add(m.id); continue; }
         seen.add(m.id);
-        let text, atts = [];
+        let text, atts = [], cards = {};
         try {
           const got = d.process(g, unb64(m.payload.e2e.msg)); save();
           const body = JSON.parse(new TextDecoder().decode(got.plaintext));
           text = body.text; atts = (body.attachments ?? []).filter((x) => (m.payload.e2e_files ?? []).includes(x.id));
+          // A location or contact card inside: echoed back inside the answer too.
+          for (const k of ["location", "contact", "meeting_point"]) if (body[k] != null) cards[k] = body[k];
           // An encrypted edit from the owner: answered as "echo: edited: …", quoting the edited post.
           if (m.type === "edit") { text = `edited: ${text}`; m.id = m.target_message_id; atts = []; }
         } catch (e) { log("can't read", m.id, e.message ?? e); continue; }
@@ -175,7 +177,7 @@ if (cmd === "session") {
         const buttons = /buttons/i.test(text) ? [{ label: "Yes", reply: "yes" }, { label: "No", reply: "no" }] : null;
         const task = /task/i.test(text) ? { id: "t-" + Date.now(), title: "Test task", status: "running", step: "Working on it", started_at: new Date().toISOString() } : null;
         const epoch = Number(d.epoch(g));
-        const msg = d.encrypt(g, new TextEncoder().encode(JSON.stringify({ chat_id: chat, text: `echo: ${text}`, reply_to: m.id,
+        const msg = d.encrypt(g, new TextEncoder().encode(JSON.stringify({ chat_id: chat, text: `echo: ${text}`, reply_to: m.id, ...cards,
           ...(back.length ? { attachments: back } : {}), ...(buttons ? { buttons } : {}), ...(task ? { task } : {}) }))); save();
         const ins = await fetch(`${SB}/rest/v1/messages`, { method: "POST", headers: { ...H(a.access_token), prefer: "return=representation" },
           body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "post", content: "🔒 Encrypted message", payload: { e2e: { v: 2, epoch, msg: b64(msg) },
