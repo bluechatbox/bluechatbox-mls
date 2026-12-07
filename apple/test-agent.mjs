@@ -49,6 +49,17 @@ if (cmd === "token") {
     await rpc(a.access_token, "mls_forget_device", { _device: st.device }).catch((e) => log(e.message));
     fs.rmSync(STATE);
   }
+} else if (cmd === "reset") {
+  // reset: the agent's plugin "reinstalled": its device is forgotten, the next start is a new one.
+  const a = await agent();
+  const st = JSON.parse(fs.readFileSync(STATE, "utf8"));
+  await rpc(a.access_token, "mls_forget_device", { _device: st.device }).catch((e) => log(e.message));
+  fs.rmSync(STATE);
+  log("forgot", st.device);
+} else if (cmd === "delete-side") {
+  // delete-side <side chat id>…: the owner deletes leftover test side chats.
+  const o = await owner();
+  for (const id of process.argv.slice(3)) log("deleted", id, await rpc(o.access_token, "delete_side_chat", { _chat_id: id }).then(() => "ok", (e) => e.message));
 } else if (cmd === "agent") {
   let a = await agent();
   let st = fs.existsSync(STATE) ? JSON.parse(fs.readFileSync(STATE, "utf8")) : { device: crypto.randomUUID(), snapshot: null };
@@ -58,10 +69,15 @@ if (cmd === "token") {
   log("published", await rpc(a.access_token, "mls_publish_key_packages", { _device: st.device, _platform: "other", _label: "test-agent.mjs", _packages: pkgs, _last_resort: b64(d.keyPackage()) }));
   save();
   const g = new TextEncoder().encode(chat);
+  let ownerId = null, titleSeen = null;
   const seen = new Set();
   const until = Date.now() + 10 * 60_000;
   while (Date.now() < until) {
     if (Date.now() % 600_000 < 3000) a = await agent();
+    // Turned off and on again: the server started a new group (0154). Forget the old copy.
+    const gen = (await rpc(a.access_token, "agent_e2e_state", { _chat: chat })).generation ?? 0;
+    if ((st.gen ?? 0) !== gen) { if (d.hasGroup(g)) d.deleteGroup(g); log("new group, generation", gen); }
+    if (st.gen !== gen) { st.gen = gen; save(); }
     if (!d.hasGroup(g)) {
       for (const w of await rpc(a.access_token, "mls_my_welcomes", { _device: st.device })) {
         if (w.group_chat_id !== chat) continue;
@@ -74,7 +90,52 @@ if (cmd === "token") {
       for (const c of await rpc(a.access_token, "mls_commits_since", { _chat: chat, _from_epoch: Number(d.epoch(g)) })) {
         if (c.epoch === Number(d.epoch(g))) { d.process(g, unb64(c.commit)); log("commit -> epoch", Number(d.epoch(g))); save(); }
       }
-      const r = await fetch(`${SB}/rest/v1/messages?select=id,user_id,seq,content,payload&chat_id=eq.${chat}&type=eq.post&order=seq.desc&limit=10`, { headers: H(a.access_token) });
+      // Like a real plugin (protocol doc, "Found 7 Dec"): let in devices that are waiting and take
+      // out ones that are gone, so a new owner device gets in while only the agent is online.
+      if (Date.now() - (st.reconciledAt ?? 0) > 10_000) {
+        st.reconciledAt = Date.now();
+        try {
+          const state = await rpc(a.access_token, "agent_e2e_state", { _chat: chat });
+          if (state.on) {
+            ownerId ??= await (async () => { const c = (await (await fetch(`${SB}/rest/v1/chats?select=dm_user_low,dm_user_high&id=eq.${chat}`, { headers: H(a.access_token) })).json())[0]; return c.dm_user_low === a.user_id ? c.dm_user_high : c.dm_user_low; })();
+            const want = [];
+            for (const u of [ownerId, a.user_id]) for (const x of await rpc(a.access_token, "mls_devices_of", { _user: u })) want.push({ u, dev: x.device_id, id: `${u}/${x.device_id}` });
+            const have = new Set(d.members(g));   // identities, already strings
+            const missing = want.filter((w) => !have.has(w.id));
+            const gone = [...have].filter((id) => !want.some((w) => w.id === id) && id !== `${a.user_id}/${st.device}`);
+            const adds = [];
+            for (const m of missing) { try { adds.push({ m, kp: unb64(await rpc(a.access_token, "mls_claim_key_package", { _user: m.u, _device: m.dev })) }); } catch { /* none left */ } }
+            if (adds.length || gone.length) {
+              const epoch = Number(d.epoch(g));
+              const c = d.changeMembers(g, adds.map((x) => x.kp), gone.map((id) => new TextEncoder().encode(id)));
+              try {
+                await rpc(a.access_token, "mls_submit_commit", { _chat: chat, _device: st.device, _epoch: epoch, _commit: b64(c.commit),
+                  _welcomes: c.welcome ? adds.map((x) => ({ user_id: x.m.u, device_id: x.m.dev, welcome: b64(c.welcome) })) : [] });
+                d.applyPendingCommit(g); save();
+                log("roster: added", adds.map((x) => x.m.id).join(", ") || "-", "removed", gone.join(", ") || "-", "-> epoch", Number(d.epoch(g)));
+              } catch (e) { d.clearPendingCommit(g); log("roster commit refused:", e.message); }
+            }
+          }
+        } catch (e) { log("reconcile:", e.message ?? e); }
+      }
+      // Side-chat titles: log each encrypted one this device can (or can't) read (a title sent before
+      // this device joined can't be; the owner's app sends them again when it lets a device in).
+      if (Date.now() - (st.titlesAt ?? 0) > 5_000) {
+        st.titlesAt = Date.now();
+        titleSeen ??= new Map();
+        try {
+          for (const c of (await rpc(a.access_token, "agent_list_chats", {})).chats ?? []) {
+            const msg = c.title_e2e?.msg;
+            if (!msg || titleSeen.has(msg)) continue;
+            let out;
+            try { const got = d.process(g, unb64(msg)); save(); out = JSON.parse(new TextDecoder().decode(got.plaintext)).title; }
+            catch (e) { out = `unreadable (${e.message ?? e})`; }
+            titleSeen.set(msg, out);
+            log("side chat", c.chat_id, "title:", out);
+          }
+        } catch (e) { log("titles:", e.message ?? e); }
+      }
+      const r = await fetch(`${SB}/rest/v1/messages?select=id,user_id,seq,content,payload,type,target_message_id&chat_id=eq.${chat}&type=in.(post,edit)&order=seq.desc&limit=10`, { headers: H(a.access_token) });
       const rows = (await r.json()).reverse();
       for (const m of rows) {
         if (seen.has(m.id) || m.user_id === a.user_id || !m.payload?.e2e) { seen.add(m.id); continue; }
@@ -84,6 +145,8 @@ if (cmd === "token") {
           const got = d.process(g, unb64(m.payload.e2e.msg)); save();
           const body = JSON.parse(new TextDecoder().decode(got.plaintext));
           text = body.text; atts = (body.attachments ?? []).filter((x) => (m.payload.e2e_files ?? []).includes(x.id));
+          // An encrypted edit from the owner: answered as "echo: edited: …", quoting the edited post.
+          if (m.type === "edit") { text = `edited: ${text}`; m.id = m.target_message_id; atts = []; }
         } catch (e) { log("can't read", m.id, e.message ?? e); continue; }
         log("owner said:", JSON.stringify(text), "| files:", atts.length, "| server stored:", JSON.stringify(m.content));
         // Files: download, check, decrypt; send each back re-encrypted with a new key.

@@ -141,6 +141,13 @@ impl Core {
 
     pub fn has_group(&mut self, group_id: &[u8]) -> bool { self.group(group_id).is_ok() }
 
+    /// Forgets a group on this device (the server started the pair's group afresh: 0154). The next
+    /// sync joins the new one or creates it. Saved by the next `export`.
+    pub fn delete_group(&mut self, group_id: &[u8]) {
+        self.groups.remove(group_id);
+        self.client.group_state_storage().delete_group(group_id);
+    }
+
     pub fn add_member(&mut self, group_id: &[u8], key_package: &[u8]) -> Result<CommitOut, String> {
         let kp = MlsMessage::mls_decode(&mut &*key_package).map_err(err)?;
         let out = self.group(group_id)?.commit_builder().add_member(kp).map_err(err)?.build().map_err(err)?;
@@ -262,6 +269,7 @@ mod ffi {
         pub fn restore(saved: Vec<u8>) -> Result<Self, MlsError> { Ok(Self(Mutex::new(Core::restore(&saved).map_err(e)?))) }
         pub fn export(&self) -> Result<Vec<u8>, MlsError> { self.0.lock().unwrap().export().map_err(e) }
         pub fn has_group(&self, group_id: Vec<u8>) -> bool { self.0.lock().unwrap().has_group(&group_id) }
+        pub fn delete_group(&self, group_id: Vec<u8>) { self.0.lock().unwrap().delete_group(&group_id) }
         pub fn key_package(&self) -> Result<Vec<u8>, MlsError> { self.0.lock().unwrap().key_package().map_err(e) }
         pub fn create_group(&self, group_id: Vec<u8>) -> Result<(), MlsError> { self.0.lock().unwrap().create_group(&group_id).map_err(e) }
         pub fn add_member(&self, group_id: Vec<u8>, key_package: Vec<u8>) -> Result<Commit, MlsError> {
@@ -318,6 +326,7 @@ mod wasm {
         pub fn restore(saved: &[u8]) -> Result<Device, JsError> { Ok(Device(Core::restore(saved).map_err(e)?)) }
         pub fn export(&mut self) -> Result<Vec<u8>, JsError> { self.0.export().map_err(e) }
         #[wasm_bindgen(js_name = hasGroup)] pub fn has_group(&mut self, group_id: &[u8]) -> bool { self.0.has_group(group_id) }
+        #[wasm_bindgen(js_name = deleteGroup)] pub fn delete_group(&mut self, group_id: &[u8]) { self.0.delete_group(group_id) }
         #[wasm_bindgen(js_name = keyPackage)] pub fn key_package(&self) -> Result<Vec<u8>, JsError> { self.0.key_package().map_err(e) }
         #[wasm_bindgen(js_name = createGroup)] pub fn create_group(&mut self, group_id: &[u8]) -> Result<(), JsError> { self.0.create_group(group_id).map_err(e) }
         #[wasm_bindgen(js_name = addMember)] pub fn add_member(&mut self, group_id: &[u8], kp: &[u8]) -> Result<WasmCommit, JsError> {
