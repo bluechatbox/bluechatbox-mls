@@ -189,7 +189,7 @@ if (cmd === "session") {
           const dc = crypto.createDecipheriv("aes-256-gcm", Buffer.from(x.key, "base64"), Buffer.from(x.nonce, "base64"));
           dc.setAuthTag(enc.subarray(-16));
           const plain = Buffer.concat([dc.update(enc.subarray(0, -16)), dc.final()]);
-          log("got file", x.kind, x.name, plain.length, "bytes", x.width ?? "", x.height ?? "");
+          log("got file", x.kind, x.name, plain.length, "bytes", x.width ?? "", x.height ?? "", x.preview ? `preview ${x.preview.mime} ${Buffer.from(x.preview.data, "base64").length} B` : "no preview");
           const key = crypto.randomBytes(32), nonce = crypto.randomBytes(12);
           const c = crypto.createCipheriv("aes-256-gcm", key, nonce);
           const out = Buffer.concat([c.update(plain), c.final(), c.getAuthTag()]);
