@@ -42,3 +42,21 @@ All under the 2 MB target.
 Not covered by the spike: running the Kotlin bindings (generated fine; needs a JVM/Android test), a
 browser (same wasm; only loading differs), persisting MLS state across restarts (in-memory here),
 Linux/x86 wheels (need CI), and the real server.
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option,
+the same as mls-rs.
+
+## Checking a build
+
+Every push to `main` builds the wasm package (OpenClaw, Pi, web) and the Python wheels (Hermes) on
+GitHub's servers from this source and attaches a signed build record (`.github/workflows/build.yml`).
+To check that a `bcb_mls_bg.wasm` (for example the one inside a BlueChatBox plugin) came from this
+repository:
+
+```
+gh attestation verify bcb_mls_bg.wasm --repo bluechatbox/bluechatbox-mls
+```
+
+Tags like `v0.1.0` also publish the files as a GitHub release.

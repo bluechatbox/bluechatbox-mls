@@ -1,0 +1,97 @@
+# Builds the encryption library from this public source and attaches a signed
+# record (build provenance) to each file, so anyone can check that the library
+# inside a BlueChatBox plugin was built from this code:
+#   gh attestation verify bcb_mls_bg.wasm --repo bluechatbox/bluechatbox-mls
+# A tag like v0.1.0 also publishes the files as a GitHub release.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    name: wasm (OpenClaw, Pi, web)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        working-directory: core
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Install wasm-pack 0.15.1
+        run: cargo install wasm-pack --version 0.15.1 --locked
+      - name: Build
+        working-directory: core
+        run: wasm-pack build --release --target nodejs --out-dir ../out/wasm --out-name bcb_mls -- --features wasm
+      - name: Checksums
+        run: cd out/wasm && sha256sum bcb_mls_bg.wasm bcb_mls.js | tee SHA256SUMS
+      - if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            out/wasm/bcb_mls_bg.wasm
+            out/wasm/bcb_mls.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm
+          path: out/wasm
+
+  wheels:
+    name: Python wheel (Hermes) ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64 }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64 }
+          - { name: macos-arm64, os: macos-14, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          maturin-version: "1.16.0"
+          working-directory: core
+          target: ${{ matrix.target }}
+          manylinux: auto
+          args: --release --out ../out/wheels
+      - if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: out/wheels/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: out/wheels/*.whl
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [wasm, wheels]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist/wasm && tar czf ../bcb_mls-wasm-${GITHUB_REF_NAME}.tgz . && cd ../..
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes \
+            dist/bcb_mls-wasm-*.tgz dist/wasm/bcb_mls_bg.wasm dist/wheel-*/*.whl

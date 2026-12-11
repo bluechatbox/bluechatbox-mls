@@ -1,0 +1,5 @@
+# Pinned so the automated build and local builds use the same compiler.
+[toolchain]
+channel = "1.100.1"
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"
