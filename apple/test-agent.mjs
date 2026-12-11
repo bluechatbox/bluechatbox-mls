@@ -63,6 +63,12 @@ if (cmd === "session") {
   // delete-side <side chat id>…: the owner deletes leftover test side chats.
   const o = await owner();
   for (const id of process.argv.slice(3)) log("deleted", id, await rpc(o.access_token, "delete_side_chat", { _chat_id: id }).then(() => "ok", (e) => e.message));
+} else if (cmd === "post") {
+  // A plain message from the agent into one of its chats (not encrypted): `post <chat> <text>`.
+  const a = await agent();
+  const r = await fetch(`${SB}/rest/v1/messages`, { method: "POST", headers: H(a.access_token),
+    body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "post", content: process.argv.slice(4).join(" ") || "hello" }) });
+  log("post", r.status, r.ok ? "ok" : await r.text());
 } else if (cmd === "agent") {
   let a = await agent();
   let st = fs.existsSync(STATE) ? JSON.parse(fs.readFileSync(STATE, "utf8")) : { device: crypto.randomUUID(), snapshot: null };
