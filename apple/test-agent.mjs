@@ -200,6 +200,26 @@ if (cmd === "session") {
         }
         // "buttons" / "task" in the owner's text: the echo carries quick-reply buttons / a task card
         // (finished by an encrypted edit 3 s later), inside the encrypted body.
+        // "stream": the echo arrives like a streamed reply: a post with only its start (streaming: true),
+        // then 3 s later a final edit with the whole text (streaming_done: true), which is when the server pushes.
+        const stream = /stream/i.test(text);
+        if (stream) {
+          const e0 = Number(d.epoch(g));
+          const m0 = d.encrypt(g, new TextEncoder().encode(JSON.stringify({ chat_id: chat, text: "echo:", reply_to: m.id }))); save();
+          const p0 = await fetch(`${SB}/rest/v1/messages`, { method: "POST", headers: { ...H(a.access_token), prefer: "return=representation" },
+            body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "post", content: "🔒 Encrypted message", payload: { e2e: { v: 2, epoch: e0, msg: b64(m0) }, streaming: true } }) });
+          const post = p0.ok ? (await p0.json())[0] : null;
+          log("stream post", p0.status, post?.id ?? await p0.text());
+          if (post) setTimeout(async () => {
+            const e1 = Number(d.epoch(g));
+            const m1 = d.encrypt(g, new TextEncoder().encode(JSON.stringify({ chat_id: chat, text: `echo: ${text} (the whole streamed reply)` }))); save();
+            const fe = await fetch(`${SB}/rest/v1/messages`, { method: "POST", headers: { ...H(a.access_token), prefer: "return=representation" },
+              body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "edit", target_message_id: post.id, content: "🔒 Encrypted message",
+                payload: { e2e: { v: 2, epoch: e1, msg: b64(m1) }, streaming: true, streaming_done: true } }) });
+            log("stream final edit", fe.status, fe.ok ? (await fe.json())[0]?.id : await fe.text());
+          }, 3000);
+          continue;
+        }
         const buttons = /buttons/i.test(text) ? [{ label: "Yes", reply: "yes" }, { label: "No", reply: "no" }] : null;
         const task = /task/i.test(text) ? { id: "t-" + Date.now(), title: "Test task", status: "running", step: "Working on it", started_at: new Date().toISOString() } : null;
         const epoch = Number(d.epoch(g));
