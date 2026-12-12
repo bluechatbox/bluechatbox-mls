@@ -52,10 +52,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64 }
-          - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64 }
-          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin }
-          - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin }
+          # run: the runner can load this wheel itself, so the check imports it too.
+          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64, run: true }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64, run: true }
+          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin, run: true }
+          - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin, run: false }
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -64,12 +65,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: PyO3/maturin-action@v1
+        env:
+          # The Python bindings are generated from metadata inside the built library.
+          # A fully stripped Linux library loses it and the wheel ships without
+          # bindings (0.1.1's Linux wheels), so keep the symbols for wheels.
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
         with:
           maturin-version: "1.16.0"
           working-directory: core
           target: ${{ matrix.target }}
           manylinux: auto
           args: --release --out ../out/wheels
+      - name: Check the wheel has its Python bindings
+        shell: bash
+        run: |
+          set -euo pipefail
+          for w in out/wheels/*.whl; do
+            python3 -m zipfile -l "$w" | grep -q 'bcb_mls/bcb_mls.py' \
+              || { echo "::error::$w has no Python bindings (bcb_mls/bcb_mls.py)"; exit 1; }
+          done
+      - name: Import the wheel and run a quick encrypt/decrypt
+        if: matrix.run
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/check && /tmp/check/bin/pip install -q out/wheels/*.whl
+          /tmp/check/bin/python -I - <<'PY'
+          from bcb_mls import Device
+          g = b"chat"
+          owner, agent = Device(b"owner/1"), Device(b"agent/1")
+          owner.create_group(g)
+          c = owner.change_members(g, [agent.key_package()], [])
+          owner.apply_pending_commit(g)
+          agent.join(c.welcome)
+          assert agent.process(g, owner.encrypt(g, b"hi")).plaintext == b"hi"
+          print("wheel works")
+          PY
       - if: github.event_name != 'pull_request'
         uses: actions/attest-build-provenance@v2
         with:
