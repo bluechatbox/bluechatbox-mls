@@ -96,3 +96,19 @@ jobs:
           cd dist/wasm && tar czf ../bcb_mls-wasm-${GITHUB_REF_NAME}.tgz . && cd ../..
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes \
             dist/bcb_mls-wasm-*.tgz dist/wasm/bcb_mls_bg.wasm dist/wheel-*/*.whl
+
+  pypi:
+    name: Publish wheels to PyPI
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [wheels]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
