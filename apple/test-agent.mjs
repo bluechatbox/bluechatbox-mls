@@ -13,7 +13,7 @@ const HOME = os.homedir();
 const env = Object.fromEntries(fs.readFileSync(`${HOME}/Desktop/bcb-web/.env`, "utf8").split("\n").filter((l) => l.includes("=")).map((l) => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1).trim().replace(/^"|"$/g, "")]; }));
 const SB = env.VITE_SUPABASE_URL, KEY = env.VITE_SUPABASE_PUBLISHABLE_KEY;
 const creds = JSON.parse(fs.readFileSync(`${HOME}/Desktop/.bcb-calltest.json`, "utf8"));
-const AF = `${HOME}/Desktop/.bcb-sidetest-agent.json`;
+const AF = process.env.AGENT_FILE || `${HOME}/Desktop/.bcb-sidetest-agent.json`;   // AGENT_FILE: another test agent
 const STATE = `${HOME}/Desktop/.bcb-sidetest-e2e.json`;
 
 async function owner() {
@@ -63,6 +63,18 @@ if (cmd === "session") {
   // delete-side <side chat id>…: the owner deletes leftover test side chats.
   const o = await owner();
   for (const id of process.argv.slice(3)) log("deleted", id, await rpc(o.access_token, "delete_side_chat", { _chat_id: id }).then(() => "ok", (e) => e.message));
+} else if (cmd === "add-member") {
+  // As the owner (calltest_a): add someone to a group, `add-member <group> <user id>`.
+  const o = await owner();
+  log("add", JSON.stringify(await rpc(o.access_token, "add_group_member", { _chat_id: chat, _user_id: process.argv[4] }).catch((e) => e.message)));
+} else if (cmd === "ask") {
+  // The agent asks its owner before acting for someone in a group (agent_ask_owner, 11 Dec 2026):
+  // `AGENT_FILE=… ask <group> <requester user id> <tool> <summary…>`; add `--destructive` / `--read-only` / `--open-world` anywhere.
+  const a = await agent();
+  const args = process.argv.slice(4).filter((x) => !x.startsWith("--")), flags = process.argv.slice(4).filter((x) => x.startsWith("--"));
+  const [requester, tool, ...summary] = args;
+  log("ask", JSON.stringify(await rpc(a.access_token, "agent_ask_owner", { _chat_id: chat, _requester_id: requester, _tool: tool,
+    _summary: summary.join(" "), _read_only: flags.includes("--read-only"), _destructive: flags.includes("--destructive"), _open_world: flags.includes("--open-world") })));
 } else if (cmd === "post") {
   // A plain message from the agent into one of its chats (not encrypted): `post <chat> <text>`.
   const a = await agent();
