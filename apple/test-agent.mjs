@@ -221,6 +221,8 @@ if (cmd === "session") {
         // "stream": the echo arrives like a streamed reply: a post with only its start (streaming: true),
         // then 3 s later a final edit with the whole text (streaming_done: true), which is when the server pushes.
         const stream = /stream/i.test(text);
+        // REPLY_DELAY_MS: wait before replying, so the owner's phone can be asleep by then (12 Dec 2026).
+        if (process.env.REPLY_DELAY_MS) await new Promise((r) => setTimeout(r, Number(process.env.REPLY_DELAY_MS)));
         if (stream) {
           const e0 = Number(d.epoch(g));
           const m0 = d.encrypt(g, new TextEncoder().encode(JSON.stringify({ chat_id: chat, text: "echo:", reply_to: m.id }))); save();
@@ -235,7 +237,7 @@ if (cmd === "session") {
               body: JSON.stringify({ chat_id: chat, user_id: a.user_id, type: "edit", target_message_id: post.id, content: "🔒 Encrypted message",
                 payload: { e2e: { v: 2, epoch: e1, msg: b64(m1) }, streaming: true, streaming_done: true } }) });
             log("stream final edit", fe.status, fe.ok ? (await fe.json())[0]?.id : await fe.text());
-          }, 3000);
+          }, Number(process.env.STREAM_DELAY_MS || 3000));
           continue;
         }
         const buttons = /buttons/i.test(text) ? [{ label: "Yes", reply: "yes" }, { label: "No", reply: "no" }] : null;
