@@ -74,7 +74,9 @@ if (cmd === "session") {
   const args = process.argv.slice(4).filter((x) => !x.startsWith("--")), flags = process.argv.slice(4).filter((x) => x.startsWith("--"));
   const [requester, tool, ...summary] = args;
   log("ask", JSON.stringify(await rpc(a.access_token, "agent_ask_owner", { _chat_id: chat, _requester_id: requester, _tool: tool,
-    _summary: summary.join(" "), _read_only: flags.includes("--read-only"), _destructive: flags.includes("--destructive"), _open_world: flags.includes("--open-world") })));
+    _summary: summary.join(" "), _read_only: flags.includes("--read-only"), _destructive: flags.includes("--destructive"), _open_world: flags.includes("--open-world"),
+    ...(flags.includes("--confirm") ? { _confirm: true } : {}),
+    ...(flags.find((f) => f.startsWith("--details=")) ? { _details: flags.find((f) => f.startsWith("--details=")).slice(10) } : {}) })));
 } else if (cmd === "post") {
   // A plain message from the agent into one of its chats (not encrypted): `post <chat> <text>`.
   const a = await agent();
