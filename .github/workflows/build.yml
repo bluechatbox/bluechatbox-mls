@@ -47,7 +47,7 @@ jobs:
           path: out/wasm
 
   wheels:
-    name: Python wheel (Hermes) ${{ matrix.name }}
+    name: Python wheel ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
@@ -57,6 +57,9 @@ jobs:
           - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64, run: true }
           - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin, run: true }
           - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin, run: false }
+          # Alpine Linux, which Home Assistant's own system uses.
+          - { name: musllinux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-musl, musl: true }
+          - { name: musllinux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, musl: true }
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -69,12 +72,14 @@ jobs:
           # The Python bindings are generated from metadata inside the built library.
           # A fully stripped Linux library loses it and the wheel ships without
           # bindings (0.1.1's Linux wheels), so keep the symbols for wheels.
-          CARGO_PROFILE_RELEASE_STRIP: debuginfo
+          # On musl even "debuginfo" loses it.
+          CARGO_PROFILE_RELEASE_STRIP: ${{ matrix.musl && 'none' || 'debuginfo' }}
+          RUSTFLAGS: ${{ matrix.musl && '-C target-feature=-crt-static' || '' }}
         with:
           maturin-version: "1.16.0"
           working-directory: core
           target: ${{ matrix.target }}
-          manylinux: auto
+          manylinux: ${{ matrix.musl && 'musllinux_1_2' || 'auto' }}
           args: --release --out ../out/wheels
       - name: Check the wheel has its Python bindings
         shell: bash
@@ -85,12 +90,11 @@ jobs:
               || { echo "::error::$w has no Python bindings (bcb_mls/bcb_mls.py)"; exit 1; }
           done
       - name: Import the wheel and run a quick encrypt/decrypt
-        if: matrix.run
+        if: matrix.run || matrix.musl
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m venv /tmp/check && /tmp/check/bin/pip install -q out/wheels/*.whl
-          /tmp/check/bin/python -I - <<'PY'
+          cat > /tmp/check.py <<'PY'
           from bcb_mls import Device
           g = b"chat"
           owner, agent = Device(b"owner/1"), Device(b"agent/1")
@@ -101,6 +105,13 @@ jobs:
           assert agent.process(g, owner.encrypt(g, b"hi")).plaintext == b"hi"
           print("wheel works")
           PY
+          if [ "${{ matrix.musl }}" = true ]; then
+            docker run --rm -v "$PWD/out/wheels":/w:ro -v /tmp/check.py:/check.py:ro python:3.14-alpine \
+              sh -c 'pip install -q --root-user-action=ignore /w/*.whl && python -I /check.py'
+          else
+            python3 -m venv /tmp/check && /tmp/check/bin/pip install -q out/wheels/*.whl
+            /tmp/check/bin/python -I /tmp/check.py
+          fi
       - if: github.event_name != 'pull_request'
         uses: actions/attest-build-provenance@v2
         with:
