@@ -60,6 +60,8 @@ jobs:
           # Alpine Linux, which Home Assistant's own system uses.
           - { name: musllinux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-musl, musl: true }
           - { name: musllinux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, musl: true }
+          - { name: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc, run: true }
+          - { name: windows-arm64, os: windows-11-arm, target: aarch64-pc-windows-msvc, run: true }
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -85,8 +87,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          py=$(command -v python3 || command -v python)
           for w in out/wheels/*.whl; do
-            python3 -m zipfile -l "$w" | grep -q 'bcb_mls/bcb_mls.py' \
+            "$py" -m zipfile -l "$w" | grep -q 'bcb_mls/bcb_mls.py' \
               || { echo "::error::$w has no Python bindings (bcb_mls/bcb_mls.py)"; exit 1; }
           done
       - name: Import the wheel and run a quick encrypt/decrypt
@@ -94,6 +97,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p /tmp
           cat > /tmp/check.py <<'PY'
           from bcb_mls import Device
           g = b"chat"
@@ -109,8 +113,10 @@ jobs:
             docker run --rm -v "$PWD/out/wheels":/w:ro -v /tmp/check.py:/check.py:ro python:3.14-alpine \
               sh -c 'pip install -q --root-user-action=ignore /w/*.whl && python -I /check.py'
           else
-            python3 -m venv /tmp/check && /tmp/check/bin/pip install -q out/wheels/*.whl
-            /tmp/check/bin/python -I /tmp/check.py
+            "$(command -v python3 || command -v python)" -m venv /tmp/check
+            if [ "$RUNNER_OS" = Windows ]; then py=/tmp/check/Scripts/python.exe; else py=/tmp/check/bin/python; fi
+            "$py" -m pip install -q out/wheels/*.whl
+            "$py" -I - < /tmp/check.py
           fi
       - if: github.event_name != 'pull_request'
         uses: actions/attest-build-provenance@v2
